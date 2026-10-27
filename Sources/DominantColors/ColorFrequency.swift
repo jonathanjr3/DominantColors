@@ -12,8 +12,7 @@ public final class ColorFrequency: CustomStringConvertible {
     /// A simple `CGColor` instance.
     public var color: CGColor {
         didSet {
-            updateColorFactors()
-            cachedLab = nil
+            updateColorCaches()
         }
     }
     
@@ -35,12 +34,21 @@ public final class ColorFrequency: CustomStringConvertible {
     }
 
     /// The parts of `normal` that depend only on `color`. Kept so sorting by `normal` doesn't redo the HSL conversion.
-    private var lightnessFactor: CGFloat = 0
-    private var saturationFactor: CGFloat = 0
+    /// See ``normalLightnessFactor(lightness:)`` and ``normalSaturationFactor(saturation:)``.
+    private(set) var lightnessFactor: CGFloat = 0
+    private(set) var saturationFactor: CGFloat = 0
     
-    private func updateColorFactors() {
-        lightnessFactor = normalLightnessFactor
-        saturationFactor = normalSaturationFactor
+    /// The components of `color`, kept for breaking ties when sorting, which compares them many times.
+    private var components: [CGFloat] = []
+    
+    /// Updates everything derived from `color`, converting it to HSL only once.
+    private func updateColorCaches() {
+        let hsl = color.hsl
+        shade = ColorShade(hsl: hsl)
+        lightnessFactor = Self.normalLightnessFactor(lightness: hsl.lightness)
+        saturationFactor = Self.normalSaturationFactor(saturation: hsl.saturation)
+        components = color.components ?? []
+        cachedLab = nil
     }
 
     /// The color in CIELAB, converted on first use for the many comparisons made while combining similar colors.
@@ -52,7 +60,11 @@ public final class ColorFrequency: CustomStringConvertible {
         return lab
     }
     
-    public var shade: ColorShade
+    public var shade: ColorShade = .white
+    
+    /// The color this one was added to when similar colors were combined, so its pixels can be taken back out
+    /// if it is brought back into the palette.
+    var mergedInto: ColorFrequency?
     
     public var description: String {
         return "Color: \(shade.title) (\(color)) - Frequency: \(frequency)"
@@ -61,8 +73,7 @@ public final class ColorFrequency: CustomStringConvertible {
     init(color: CGColor, count: CGFloat) {
         self.frequency = count
         self.color = color
-        self.shade = ColorShade(cgColor: color)
-        updateColorFactors()
+        updateColorCaches()
     }
     
 
@@ -74,12 +85,12 @@ public final class ColorFrequency: CustomStringConvertible {
     /// Normal brightness is assumed to be 50% brightness in HSL color.
     /// The closer the brightness is to 50% in HSL color, the greater the coefficient will be. Very light or dark colors will give a lower ratio.
     /// For example, the color `HSL(0, 75, 50)` will receive `1`, and the `HSL(0, 25, 75)` color will receive `0.5`.
-    var normalLightnessFactor: CGFloat {
+    static func normalLightnessFactor(lightness: CGFloat) -> CGFloat {
         let lightnessFactor: CGFloat
-        if color.lightness >= 50 {
-            lightnessFactor = (50 - (color.lightness - 50)) / 50
+        if lightness >= 50 {
+            lightnessFactor = (50 - (lightness - 50)) / 50
         } else {
-            lightnessFactor = (50 - (50 - color.lightness)) / 50
+            lightnessFactor = (50 - (50 - lightness)) / 50
         }
         return lightnessFactor.rounded(.toNearestOrAwayFromZero, precision: 100)
     }
@@ -92,12 +103,12 @@ public final class ColorFrequency: CustomStringConvertible {
     /// Normal saturation is assumed to be 75% saturation in HSL color.
     /// The closer the saturation is to 75% in an HSL color, the higher the coefficient will be. Paler or oversaturated colors will produce a lower ratio.
     /// For example, the color `HSL(0, 75, 50)` will receive `1`, and the `HSL(0, 25, 75)` color will receive `0.33`.
-    var normalSaturationFactor: CGFloat {
+    static func normalSaturationFactor(saturation: CGFloat) -> CGFloat {
         let saturationFactor: CGFloat
-        if color.saturation >= 75 {
-            saturationFactor = (75 - (color.saturation - 75)) / 75
+        if saturation >= 75 {
+            saturationFactor = (75 - (saturation - 75)) / 75
         } else {
-            saturationFactor = (75 - (75 - color.saturation)) / 75
+            saturationFactor = (75 - (75 - saturation)) / 75
         }
         return saturationFactor.rounded(.toNearestOrAwayFromZero, precision: 100)
     }
@@ -117,12 +128,22 @@ extension ColorFrequency: Hashable {
 
 extension ColorFrequency {
     
-    /// A total order on colors (by their components), used to break ties when sorting.
+    /// The difference score from `other`, using the CIELAB values both colors keep.
+    func difference(from other: ColorFrequency, using formula: DeltaEFormula) -> CGFloat {
+        color.difference(from: other.color, using: formula, lab: lab, otherLab: other.lab).associatedValue
+    }
+    
+    /// A total order on colors (by their components, then frequency), used to break ties when sorting.
+    ///
+    /// Frequency matters when two objects hold the same color, so they still sort the same way every time.
     func isOrderedBeforeByColor(_ other: ColorFrequency) -> Bool {
-        let lhs = color.components ?? [], rhs = other.color.components ?? []
+        let lhs = components, rhs = other.components
         for (l, r) in zip(lhs, rhs) where l != r {
             return l < r
         }
-        return lhs.count < rhs.count
+        if lhs.count != rhs.count {
+            return lhs.count < rhs.count
+        }
+        return frequency < other.frequency
     }
 }

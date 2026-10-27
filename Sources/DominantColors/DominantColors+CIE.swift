@@ -76,39 +76,26 @@ extension DominantColors {
         // ------
         var image = image
         switch quality {
-        case .low:
-            image = ImageFilter.resizeFilter(image: image, by: quality)
-            image = try ImageFilter.pixellate(image: image, by: .best)
-            image = try ImageFilter.cropAlpha(image: image)
-        case .fair:
-            image = ImageFilter.resizeFilter(image: image, by: quality)
-            image = try ImageFilter.pixellate(image: image, by: .best)
-            image = try ImageFilter.cropAlpha(image: image)
-        case .high:
+        case .low, .fair, .high:
             image = ImageFilter.resizeFilter(image: image, by: quality)
             image = try ImageFilter.pixellate(image: image, by: .best)
             image = try ImageFilter.cropAlpha(image: image)
         case .best:
             break
         }
+        image = try ImageFilter.readablePixels(image: image)
         if timeLog { Self.log(from: &processTime, label: "Step 1. Prepare image.") }
                 
         // ------
-        // Step 2: Add each pixel to a NSCountedSet. This will give us a count for each color.
+        // Step 2: Count the pixels of each color.
         // ------
-        let colorsCountedSet: NSCountedSet
+        let colorCounts: [RGB255: Int]
         switch quality {
-        case .low:
+        case .low, .fair, .high:
             let pixelSize = DominantColorQuality.best.pixellateScale.intValue
-            colorsCountedSet = try extractColors(pixellate: image, pixelSize: pixelSize)
-        case .fair:
-            let pixelSize = DominantColorQuality.best.pixellateScale.intValue
-            colorsCountedSet = try extractColors(pixellate: image, pixelSize: pixelSize)
-        case .high:
-            let pixelSize = DominantColorQuality.best.pixellateScale.intValue
-            colorsCountedSet = try extractColors(pixellate: image, pixelSize: pixelSize)
+            colorCounts = try extractColors(pixellate: image, pixelSize: pixelSize)
         case .best:
-            colorsCountedSet = try extractColors(image)
+            colorCounts = try extractColors(image)
         }
         if timeLog { Self.log(from: &processTime, label: "Step 2. Get colors from pixels.") }
         
@@ -116,7 +103,8 @@ extension DominantColors {
         // Step 3: Filtering pixel colors into shades. Remove colors that are barely present on the image.
         // ------
         
-        let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        // The colors are RGB, so a gray image's colors are made in the RGB color space with the same tone curve.
+        let colorSpace = image.rgbColorSpace ?? CGColorSpaceCreateDeviceRGB()
         let minCountThreshold: Int // Minimum number of pixels for color
         switch quality {
         case .low, .fair, .high:
@@ -124,7 +112,7 @@ extension DominantColors {
         case .best:
             minCountThreshold = 4
         }
-        let colorShades = filterColorsByShade(colorsCountedSet, colorSpace: colorSpace, minCount: minCountThreshold, flags: options)
+        let colorShades = filterColorsByShade(colorCounts, colorSpace: colorSpace, minCount: minCountThreshold, flags: options)
         if timeLog { Self.log(from: &processTime, label: "Step 3. Filter colors by shade.") }
         
         // ------
@@ -149,16 +137,10 @@ extension DominantColors {
         // Step 5: Combine similar colors for each shade together.
         // ------
         let dominantColorsByShade = sortedColors.mapValues { colorFrequencies in
-            var dominantColors = combine(colorFrequencies: colorFrequencies, with: formula, by: deltaColors)
+            let dominantColors = combine(colorFrequencies: colorFrequencies, with: formula, by: deltaColors)
                 .sortedDescending(by: { $0.normal })
-            var deltaColorsIncrement = deltaColors
             // We increase the difference to combine colors until there are less than max count shades left in each shade.
-            while dominantColors.count > maxCount {
-                deltaColorsIncrement += 1
-                dominantColors = combine(colorFrequencies: dominantColors, with: formula, by: deltaColorsIncrement)
-                    .sortedDescending(by: { $0.normal })
-            }
-            return dominantColors
+            return combine(dominantColors, until: maxCount, with: formula, from: deltaColors + 1)
         }
         if timeLog { Self.log(from: &processTime, label: "Step 5. Combine similar colors by shade.") }
         
@@ -167,15 +149,7 @@ extension DominantColors {
         //         We will combine until we get the requested number of colors.
         // ------
         
-        // Walk the shades in a fixed order: dictionary order changes from run to run.
-        var dominantColors = ColorShade.allCases.flatMap({ dominantColorsByShade[$0] ?? [] })
-            .sortedDescending(by: { $0.normal })
-        var deltaColorsIncrement = deltaColors
-        while dominantColors.count > maxCount {
-            dominantColors = combine(colorFrequencies: dominantColors, with: formula, by: deltaColorsIncrement)
-                .sortedDescending(by: { $0.normal })
-            deltaColorsIncrement += 1
-        }
+        var dominantColors = combineShades(dominantColorsByShade, maxCount: maxCount, formula: formula, deltaColors: deltaColors)
         if timeLog { Self.log(from: &processTime, label: "Step 6. Combine similar colors.") }
         
         // ------
@@ -249,7 +223,7 @@ extension DominantColors {
     ///   - formula: The different algorithms for comparing colors.
     ///   - delta: The score that needs to be met to consider two colors similar.
     ///
-    /// - Returns: The main dominant colors on the picture.
+    /// - Returns: The main dominant colors on the picture. Each merged color's `mergedInto` is the color it was added to.
     private static func combine(colorFrequencies: [ColorFrequency], with formula: DeltaEFormula, by delta: CGFloat = 10.0) -> [ColorFrequency] {
         /// The main dominant colors on the picture, in the order they were found.
         var dominantColors = [ColorFrequency]()
@@ -263,12 +237,7 @@ extension DominantColors {
             
             // Проход по уже добавленным цветам на лучшее соответсвие
             for dominantColor in dominantColors {
-                let differenceScore = colorFrequency.color.difference(
-                    from: dominantColor.color,
-                    using: formula,
-                    lab: colorFrequency.lab,
-                    otherLab: dominantColor.lab
-                ).associatedValue
+                let differenceScore = colorFrequency.difference(from: dominantColor, using: formula)
                 if differenceScore < bestMatch?.score ?? CGFloat(Int.max) {
                     bestMatch = (differenceScore, dominantColor)
                 }
@@ -277,6 +246,7 @@ extension DominantColors {
             if let bestMatch, bestMatch.score < colorDifferenceScoreThreshold {
                 // Если соответсвие с другими цветами найдено, то увеличиваем счетчик пикселей этого цвета
                 bestMatch.colorFrequency.frequency += colorFrequency.frequency
+                colorFrequency.mergedInto = bestMatch.colorFrequency
             } else {
                 // Если соответсвие с другими цветами не найдены, то это новый доминирующий цвет
                 dominantColors.append(colorFrequency)
@@ -286,47 +256,59 @@ extension DominantColors {
         return dominantColors.sortedDescending(by: { $0.frequency })
     }
     
-    /// Remove colors that are barely present on the image.
+    /// Combines the colors of all the shades together until there are no more than `maxCount` of them.
     ///
-    /// - Parameters:
-    ///  - minCount: Minimum count pixels for color
-    static func filterColors(_ colorsCountedSet: NSCountedSet, colorSpace: CGColorSpace, minCount: Int = 1) -> Set<ColorFrequency> {
-        var filteredColors = Set<ColorFrequency>()
-        
-        for color in colorsCountedSet {
-            let count = colorsCountedSet.count(for: color)
-            guard count >= minCount,
-                  let color = color as? RGB255
-            else { continue }
-            
-            let cgColor = color.cgColor(colorSpace: colorSpace)
-            
-            let colorFrequency = ColorFrequency(color: cgColor, count: CGFloat(count))
-            filteredColors.insert(colorFrequency)
+    /// The colors merged away keep their `mergedInto`, which ``getAdditionalColors(count:current:from:formula:deltaColors:)``
+    /// needs to bring them back.
+    static func combineShades(
+        _ dominantColorsByShade: [ColorShade: [ColorFrequency]],
+        maxCount: Int,
+        formula: DeltaEFormula,
+        deltaColors: CGFloat
+    ) -> [ColorFrequency] {
+        // Walk the shades in a fixed order: dictionary order changes from run to run.
+        let dominantColors = ColorShade.allCases.flatMap({ dominantColorsByShade[$0] ?? [] })
+            .sortedDescending(by: { $0.normal })
+        return combine(dominantColors, until: maxCount, with: formula, from: deltaColors)
+    }
+
+    /// Combines the colors again and again, with a delta one larger each time starting from `delta`,
+    /// until there are no more than `maxCount` of them.
+    private static func combine(_ colorFrequencies: [ColorFrequency], until maxCount: Int, with formula: DeltaEFormula, from delta: CGFloat) -> [ColorFrequency] {
+        var dominantColors = colorFrequencies
+        var delta = delta
+        while dominantColors.count > maxCount {
+            dominantColors = combine(colorFrequencies: dominantColors, with: formula, by: delta)
+                .sortedDescending(by: { $0.normal })
+            delta += 1
         }
-        
-        return filteredColors
+        return dominantColors
+    }
+
+    /// Makes a `ColorFrequency` for each color with at least `minCount` pixels.
+    ///
+    /// Neighbouring 0...255 values can round to the same `CGColor`; their pixels are added together
+    /// so that no two objects hold the same color.
+    private static func colorFrequencies(_ colorCounts: [RGB255: Int], colorSpace: CGColorSpace, minCount: Int) -> [ColorFrequency] {
+        let rounding = ChannelRounding(colorSpace: colorSpace)
+        var counts = [Int: (color: RGB255, count: Int)]()
+        for (color, count) in colorCounts where count >= minCount {
+            counts[color.cgColorKey(rounding: rounding), default: (color, 0)].count += count
+        }
+        return counts.values.map { ColorFrequency(color: $0.color.cgColor(colorSpace: colorSpace, rounding: rounding), count: CGFloat($0.count)) }
     }
     
     /// Filter colors by shades on the image.
     ///
     /// - Parameters:
     ///  - minCount: Minimum count pixels for color
-    static func filterColorsByShade(_ colorsCountedSet: NSCountedSet, colorSpace: CGColorSpace, minCount: Int = 1, flags: [DominantColors.Options]) -> [ColorShade: Set<ColorFrequency>] {
+    static func filterColorsByShade(_ colorCounts: [RGB255: Int], colorSpace: CGColorSpace, minCount: Int = 1, flags: [DominantColors.Options]) -> [ColorShade: Set<ColorFrequency>] {
         var filteredColors = [ColorShade: Set<ColorFrequency>]()
         ColorShade.allCases.forEach { shade in
             filteredColors[shade] = Set<ColorFrequency>()
         }
         
-        for color in colorsCountedSet {
-            let count = colorsCountedSet.count(for: color)
-            guard count >= minCount,
-                  let color = color as? RGB255
-            else { continue }
-            
-            let cgColor = color.cgColor(colorSpace: colorSpace)
-            let colorFrequency = ColorFrequency(color: cgColor, count: CGFloat(count))
-            
+        for colorFrequency in colorFrequencies(colorCounts, colorSpace: colorSpace, minCount: minCount) {
             if flags.contains(.excludeBlack) {
                 if colorFrequency.shade == .black { continue }
             }
@@ -346,140 +328,55 @@ extension DominantColors {
     }
     
     /// Extract colors pixel by pixel with counting
-    static func extractColors(_ image: CGImage) throws -> NSCountedSet {
-        guard let cfData = image.dataProvider?.data,
-              let data = CFDataGetBytePtr(cfData)
-        else { throw ImageColorError.cgImageDataFailure }
-
-        // Get image properties
-        let width = image.width
-        let height = image.height
-        let bytesPerRow = image.bytesPerRow
-
-        // Determine color channels
-        var channels = 4
-        if grayColorSpaces.contains(image.colorSpace) {
-            channels = 2 // gray and alpha
-        }
-
-        // Pre-allocate capacity for better performance
-        let colorsOnImage = NSCountedSet(capacity: Int(image.resolution.area))
-
-        // Process pixels safely with bounds checking
-        for y in 0..<height {
-            for x in 0..<width {
-                // Calculate safe pixel index
-                let rowStart = y * bytesPerRow
-                let pixelStart = rowStart + (x * channels)
-
-                // Ensure we don't access beyond data bounds
-                guard pixelStart + channels <= CFDataGetLength(cfData) else {
-                    continue
-                }
-                var pixelColor: RGB255?
-                if channels == 4 {
-                    // Let's make sure there is enough alpha 150 / 250 = 60%.
-                    let alpha = data[pixelStart + 3]
-                    guard alpha > 150 else {
-                        continue
-                    }
-
-                    let red = data[pixelStart]
-                    let green = data[pixelStart + 1]
-                    let blue = data[pixelStart + 2]
-                    pixelColor = RGB255(red: red, green: green, blue: blue)
-                } else if channels == 2 {
-                    // Let's make sure there is enough alpha 150 / 250 = 60%.
-                    let alpha = data[pixelStart + 1]
-                    guard alpha > 150 else {
-                        continue
-                    }
-                    let gray = data[pixelStart]
-                    pixelColor = RGB255(red: gray, green: gray, blue: gray)
-                }
-                if let pixelColor {
-                    colorsOnImage.add(pixelColor)
-                }
-            }
-        }
-
-        return colorsOnImage
+    static func extractColors(_ image: CGImage) throws -> [RGB255: Int] {
+        try countColors(in: image, step: 1, inset: 0)
     }
 
     /// Extract colors from pixellate image with counting
-    static func extractColors(pixellate image: CGImage, pixelSize: Int) throws -> NSCountedSet {
-        // Validate image data access
-        guard let cfData = image.dataProvider?.data,
-              let data = CFDataGetBytePtr(cfData),
-              pixelSize > 0
+    static func extractColors(pixellate image: CGImage, pixelSize: Int) throws -> [RGB255: Int] {
+        guard pixelSize > 0 else { throw ImageColorError.cgImageDataFailure }
+        return try countColors(in: image, step: pixelSize, inset: pixelSize / 2)
+    }
+    
+    /// Counts the colors of the pixels `step` apart, starting `inset` pixels from the top left corner.
+    ///
+    /// Pixels that are less than 60% opaque (alpha 150 / 255) are not counted.
+    private static func countColors(in image: CGImage, step: Int, inset: Int) throws -> [RGB255: Int] {
+        guard let layout = PixelLayout(image: image),
+              let cfData = image.dataProvider?.data,
+              let data = CFDataGetBytePtr(cfData)
         else { throw ImageColorError.cgImageDataFailure }
 
-        // Get image properties
         let width = image.width
         let height = image.height
         let bytesPerRow = image.bytesPerRow
+        let dataLength = CFDataGetLength(cfData)
+        // Counted by the color packed into one number, which hashes much faster than an `RGB255`.
+        // Reserving room up front saves growing the table over and over; 65,536 entries take about 1 MB.
+        var counts = [UInt32: Int]()
+        counts.reserveCapacity(min((height / step) * (width / step), 1 << 16))
 
-        // Determine color channels
-        var channels = 4
-        if grayColorSpaces.contains(image.colorSpace) {
-            channels = 2 // gray and alpha
-        }
-
-        // Calculate sampling dimensions
-        let sampledWidth = width / pixelSize
-        let sampledHeight = height / pixelSize
-        let inset = pixelSize / 2
-
-        // Pre-allocate capacity for better performance
-        let colorsOnImage = NSCountedSet(capacity: sampledWidth * sampledHeight)
-
-        // Process pixels safely with bounds checking
-        for y in 0..<sampledHeight {
-            for x in 0..<sampledWidth {
-                // Calculate safe pixel index with inset
-                let sampleY = (y * pixelSize) + inset
-                let sampleX = (x * pixelSize) + inset
-
-                // Ensure we stay within image bounds
-                guard sampleY < height && sampleX < width else {
-                    continue
-                }
-
-                let rowStart = sampleY * bytesPerRow
-                let pixelStart = rowStart + (sampleX * channels)
+        // Only whole blocks of `step` pixels are sampled, as before: a partial block at the edge is skipped.
+        for y in stride(from: inset, to: height / step * step, by: step) {
+            for x in stride(from: inset, to: width / step * step, by: step) {
+                let pixelStart = y * bytesPerRow + x * layout.bytesPerPixel
 
                 // Ensure we don't access beyond data bounds
-                guard pixelStart + channels <= CFDataGetLength(cfData) else {
-                    continue
-                }
+                guard pixelStart + layout.bytesPerPixel <= dataLength else { continue }
 
-                var pixelColor: RGB255?
+                if let alpha = layout.alpha, data[pixelStart + alpha] <= 150 { continue }
 
-                if channels == 4 {
-                    // Let's make sure there is enough alpha 150 / 250 = 60%.
-                    let alpha = data[pixelStart + 3]
-                    guard alpha > 150 else { continue }
-
-                    let red = data[pixelStart]
-                    let green = data[pixelStart + 1]
-                    let blue = data[pixelStart + 2]
-                    pixelColor = RGB255(red: red, green: green, blue: blue)
-                } else if channels == 2 {
-                    // Let's make sure there is enough alpha 150 / 250 = 60%.
-                    let alpha = data[pixelStart + 1]
-                    guard alpha > 150 else {
-                        continue
-                    }
-                    let gray = data[pixelStart]
-                    pixelColor = RGB255(red: gray, green: gray, blue: gray)
-                }
-
-                if let pixelColor {
-                    colorsOnImage.add(pixelColor)
-                }
+                let packedColor = UInt32(data[pixelStart + layout.red]) << 16
+                    | UInt32(data[pixelStart + layout.green]) << 8
+                    | UInt32(data[pixelStart + layout.blue])
+                counts[packedColor, default: 0] += 1
             }
         }
 
+        var colorsOnImage = [RGB255: Int](minimumCapacity: counts.count)
+        for (packedColor, count) in counts {
+            colorsOnImage[RGB255(red: UInt8(packedColor >> 16 & 0xFF), green: UInt8(packedColor >> 8 & 0xFF), blue: UInt8(packedColor & 0xFF))] = count
+        }
         return colorsOnImage
     }
 
@@ -525,19 +422,7 @@ extension DominantColors {
     /// - delta: Maximum black delta difference.
     @discardableResult
     static func removeBlack(delta: CGFloat, colors: inout [ColorFrequency], using formula: DeltaEFormula = .CIE76) -> [ColorFrequency] {
-        let black = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1.0)
-        var removedColors = [ColorFrequency]()
-        colors.removeAll { color in
-            let difference = black.difference(from: color.color, using: formula)
-            guard !difference.associatedValue.isNaN else { return false }
-            if difference.associatedValue < delta {
-                removedColors.append(color)
-                return true
-            } else {
-                return false
-            }
-        }
-        return removedColors
+        remove(near: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1.0), delta: delta, colors: &colors, using: formula)
     }
     
     /// White filter in colors
@@ -548,10 +433,15 @@ extension DominantColors {
     /// - delta: Maximum white delta difference.
     @discardableResult
     static func removeWhite(delta: CGFloat, colors: inout [ColorFrequency], using formula: DeltaEFormula = .CIE76) -> [ColorFrequency] {
-        let white = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1.0)
+        remove(near: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1.0), delta: delta, colors: &colors, using: formula)
+    }
+    
+    /// Removes the colors closer than `delta` to `reference`, and returns them.
+    private static func remove(near reference: CGColor, delta: CGFloat, colors: inout [ColorFrequency], using formula: DeltaEFormula) -> [ColorFrequency] {
+        let referenceLab = Lab(reference)
         var removedColors = [ColorFrequency]()
         colors.removeAll { color in
-            let difference = white.difference(from: color.color, using: formula)
+            let difference = reference.difference(from: color.color, using: formula, lab: referenceLab, otherLab: color.lab)
             guard !difference.associatedValue.isNaN else { return false }
             if difference.associatedValue < delta {
                 removedColors.append(color)
@@ -564,16 +454,35 @@ extension DominantColors {
     }
     
     /// Adds missing colors from those not included in the selection
-    static func getAdditionalColors(count: Int, current dominantColors: [ColorFrequency], from dominantColorsByShade: [ColorShade: [ColorFrequency]], formula: DeltaEFormula, deltaColors: CGFloat) -> [ColorFrequency] {
+    ///
+    /// Colors closer than `deltaColors` to one already chosen are skipped, so the palette doesn't get near-duplicates.
+    ///
+    /// A color brought back was merged into another one, which counts its pixels.
+    /// Its pixels are taken back out of that color, and of every color that one was merged into in turn,
+    /// so that no pixel is counted twice.
+    static func getAdditionalColors(
+        count: Int,
+        current dominantColors: [ColorFrequency],
+        from dominantColorsByShade: [ColorShade: [ColorFrequency]],
+        formula: DeltaEFormula,
+        deltaColors: CGFloat
+    ) -> [ColorFrequency] {
         var result = [ColorFrequency]()
         
         let sortedColorShades = Array(dominantColorsByShade.keys).sorted()
         colorShadeLoop: for colorShade in sortedColorShades {
             guard let dominantColorsOfShade = dominantColorsByShade[colorShade] else { continue }
             for colorFrequency in dominantColorsOfShade.sortedDescending(by: { $0.normal }) {
-                guard !dominantColors.contains(colorFrequency),
-                      !result.contains(colorFrequency)
-                else { continue }
+                func isNear(_ chosen: ColorFrequency) -> Bool {
+                    chosen === colorFrequency || colorFrequency.difference(from: chosen, using: formula) < deltaColors
+                }
+                guard !dominantColors.contains(where: isNear), !result.contains(where: isNear) else { continue }
+                var mergedColor = colorFrequency.mergedInto
+                colorFrequency.mergedInto = nil
+                while let into = mergedColor {
+                    into.frequency -= colorFrequency.frequency
+                    mergedColor = into.mergedInto
+                }
                 result.append(colorFrequency)
                 if result.count >= count { break colorShadeLoop }
             }
@@ -581,13 +490,7 @@ extension DominantColors {
         
         return result
     }
-    
-    private static let grayColorSpaces: [CGColorSpace?] = [
-        CGColorSpace(name: CGColorSpace.genericGrayGamma2_2),
-        CGColorSpace(name: CGColorSpace.linearGray),
-        CGColorSpace(name: CGColorSpace.extendedGray),
-        CGColorSpace(name: CGColorSpace.extendedLinearGray),
-    ]
+
 }
 
 extension Sequence where Element == ColorFrequency {
