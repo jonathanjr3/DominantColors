@@ -40,7 +40,7 @@ private struct _CGImageTransparencyTrimmer {
     let image: CGImage
     let maximumAlphaChannel: UInt8
     let cgContext: CGContext
-    let zeroByteBlock: UnsafeMutableRawPointer
+    let zeroByteBlock: [UInt8]
     let pixelRowRange: Range<Int>
     let pixelColumnRange: Range<Int>
     init?(image: CGImage, maximumAlphaChannel: UInt8) {
@@ -57,12 +57,11 @@ private struct _CGImageTransparencyTrimmer {
                        in: CGRect(origin: .zero,
                                   size: CGSize(width: image.width,
                                                height: image.height)))
-        guard let zeroByteBlock = calloc(image.width, MemoryLayout<UInt8>.size)
-        else { return nil }
         self.image = image
         self.maximumAlphaChannel = maximumAlphaChannel
         self.cgContext = cgContext
-        self.zeroByteBlock = zeroByteBlock
+        // An array rather than `calloc`: nothing would free the block when the trimmer goes away.
+        self.zeroByteBlock = [UInt8](repeating: 0, count: image.width)
         pixelRowRange = 0..<image.height
         pixelColumnRange = 0..<image.width
     }

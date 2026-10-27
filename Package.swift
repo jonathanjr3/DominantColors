@@ -9,8 +9,7 @@ let package = Package(
         .macOS(.v11),
         .iOS(.v13),
         .visionOS(.v1),
-        .tvOS(.v13),
-        .watchOS(.v6)
+        .tvOS(.v13)
     ],
     products: [
         // Products define the executables and libraries a package produces, and make them visible to other packages.

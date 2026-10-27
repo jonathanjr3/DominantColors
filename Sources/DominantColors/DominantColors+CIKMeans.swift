@@ -34,6 +34,11 @@ extension DominantColors {
         sorting: Sort = .frequency
     ) throws -> [CGColor] {
         guard count > 0 else { return [] }
+        // CIKMeans reads every pixel: a 12 MP photo needs about 2.5 GB at the peak.
+        // Clusters found in a million pixels fit the image as well, for a fifth of the memory and time.
+        let image = image.resolution.area > kMeansMaxImageArea
+            ? image.resize(to: image.resolution.transformToFit(in: kMeansMaxImageArea))
+            : image
         let ciImage = CIImage(cgImage: image)
         let filter = "CIKMeans"
         guard let kMeansFilter = CIFilter(name: filter) else {
@@ -54,14 +59,17 @@ extension DominantColors {
         
         outputImage = outputImage.settingAlphaOne(in: outputImage.extent)
         
-        guard let colorSpace = ciImage.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) else {
-            throw ImageColorError.ciImageFailure
-        }
+        // With `inputPerceptual`, the clusters come out already gamma-encoded as sRGB, but Core Image takes them
+        // for linear values: rendering them to sRGB would encode them a second time and make every color too light.
+        // Rendering them as linear sRGB leaves the values as they are, and they are sRGB colors.
+        guard let linearSRGB = CGColorSpace(name: CGColorSpace.linearSRGB),
+              let sRGB = CGColorSpace(name: CGColorSpace.sRGB)
+        else { throw ImageColorError.ciImageFailure }
 
         let context = ImageFilter.ciContext
         var bitmap = [UInt8](repeating: 0, count: 4 * clusterCount)
         
-        context.render(outputImage, toBitmap: &bitmap, rowBytes: 4 * clusterCount, bounds: outputImage.extent, format: CIFormat.RGBA8, colorSpace: colorSpace)
+        context.render(outputImage, toBitmap: &bitmap, rowBytes: 4 * clusterCount, bounds: outputImage.extent, format: CIFormat.RGBA8, colorSpace: linearSRGB)
         
         var dominantColors = [CGColor]()
 
@@ -73,9 +81,7 @@ extension DominantColors {
             
             let components: [CGFloat] = [red, green, blue, alpha]
             
-            guard
-                let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
-                let color = CGColor(colorSpace: colorSpace, components: components)
+            guard let color = CGColor(colorSpace: sRGB, components: components)
             else { throw ImageColorError.cgColorFailure }
             
             dominantColors.append(color)
@@ -96,4 +102,9 @@ extension DominantColors {
         
         return dominantColors
     }
+}
+
+extension DominantColors {
+    /// The largest image, in pixels, that k-means clustering runs on; larger images are scaled down first.
+    static let kMeansMaxImageArea: CGFloat = 1_000_000
 }

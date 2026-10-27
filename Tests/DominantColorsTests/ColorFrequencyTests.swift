@@ -31,8 +31,8 @@ final class ColorFrequencyTests: XCTestCase {
         let normal = colorFrequency.normal
         
         XCTAssertEqual(colorFrequency.frequency, 1)
-        XCTAssertEqual(colorFrequency.normalSaturationFactor, 1)
-        XCTAssertEqual(colorFrequency.normalLightnessFactor, 1)
+        XCTAssertEqual(colorFrequency.saturationFactor, 1)
+        XCTAssertEqual(colorFrequency.lightnessFactor, 1)
         XCTAssertEqual(normal, colorFrequency.frequency * 1 * 1)
     }
     
@@ -43,8 +43,8 @@ final class ColorFrequencyTests: XCTestCase {
         let normal = colorFrequency.normal
         
         XCTAssertEqual(colorFrequency.frequency, 1)
-        XCTAssertEqual(colorFrequency.normalSaturationFactor, 0)
-        XCTAssertEqual(colorFrequency.normalLightnessFactor, 0)
+        XCTAssertEqual(colorFrequency.saturationFactor, 0)
+        XCTAssertEqual(colorFrequency.lightnessFactor, 0)
         XCTAssertEqual(normal, colorFrequency.frequency * 0 * 0)
     }
     
@@ -55,8 +55,8 @@ final class ColorFrequencyTests: XCTestCase {
         let normal = colorFrequency.normal
         
         XCTAssertEqual(colorFrequency.frequency, 1)
-        XCTAssertEqual(colorFrequency.normalSaturationFactor, 0.33)
-        XCTAssertEqual(colorFrequency.normalLightnessFactor, 0.5)
+        XCTAssertEqual(colorFrequency.saturationFactor, 0.33)
+        XCTAssertEqual(colorFrequency.lightnessFactor, 0.5)
         XCTAssertEqual(normal, colorFrequency.frequency * 0.33 * 0.5)
     }
     
@@ -84,7 +84,10 @@ final class ColorFrequencyTests: XCTestCase {
                     let color = CGColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: 1)
                     for count in [1, 3, 7, 11, 23, 37, 101] as [CGFloat] {
                         let colorFrequency = ColorFrequency(color: color, count: count)
-                        let expected = count * colorFrequency.normalLightnessFactor * colorFrequency.normalSaturationFactor
+                        // The factors worked out afresh from the color, to check the ones kept with it as well.
+                        let lightnessFactor = ColorFrequency.normalLightnessFactor(lightness: color.lightness)
+                        let saturationFactor = ColorFrequency.normalSaturationFactor(saturation: color.saturation)
+                        let expected = count * lightnessFactor * saturationFactor
                         XCTAssertEqual(colorFrequency.normal, expected, "\(red) \(green) \(blue) x \(count)")
                     }
                 }

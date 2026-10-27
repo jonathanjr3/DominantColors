@@ -43,6 +43,15 @@ class ImageFilter {
         return outputCGImage
     }
     
+    /// Returns the image as it is if its pixels can be read directly (see ``PixelLayout``), or else redrawn as 8-bit RGBA.
+    static func readablePixels(image: CGImage) throws -> CGImage {
+        guard PixelLayout(image: image) == nil else { return image }
+        // Drawn at its own size, in its own RGB color space when it has one, such as Display P3.
+        guard let redrawnImage = image.drawnScaled(width: image.width, height: image.height)
+        else { throw ImageColorError.cgImageFailure }
+        return redrawnImage
+    }
+    
     static func cropAlpha(image: CGImage) throws -> CGImage {
         guard let imageTrimmed = image.trimmingTransparentPixels(maximumAlphaChannel: 150)
         else { throw ImageColorError.cgImageDataFailure }

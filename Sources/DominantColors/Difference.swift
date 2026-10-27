@@ -81,26 +81,27 @@ extension CGColor {
     ///
     /// Converting a color to CIELAB is the expensive part of a comparison, so callers that compare
     /// the same color many times can convert it once and pass it in.
-    func difference(from color: CGColor, using formula: DeltaEFormula, lab: Lab, otherLab: Lab) -> ColorDifferenceResult {
+    /// The values are only read by the CIE formulas, so `.euclidean` never converts.
+    func difference(from color: CGColor, using formula: DeltaEFormula, lab: @autoclosure () -> Lab, otherLab: @autoclosure () -> Lab) -> ColorDifferenceResult {
         switch formula {
         case .euclidean:
             let differenceValue = CGColor.deltaEuclidean(lhs: self, rhs: color)
             let roundedDifferenceValue = differenceValue.rounded(.toNearestOrAwayFromZero, precision: 1000)
             return ColorDifferenceResult(value: roundedDifferenceValue)
         case .CIE76:
-            let differenceValue = CGColor.deltaECIE76(lhs: lab, rhs: otherLab)
+            let differenceValue = CGColor.deltaECIE76(lhs: lab(), rhs: otherLab())
             let roundedDifferenceValue = differenceValue.rounded(.toNearestOrAwayFromZero, precision: 1000)
             return ColorDifferenceResult(value: roundedDifferenceValue)
         case .CIE94:
-            let differenceValue = CGColor.deltaECIE94(lhs: lab, rhs: otherLab)
+            let differenceValue = CGColor.deltaECIE94(lhs: lab(), rhs: otherLab())
             let roundedDifferenceValue = differenceValue.rounded(.toNearestOrAwayFromZero, precision: 1000)
             return ColorDifferenceResult(value: roundedDifferenceValue)
         case .CIEDE2000:
-            let differenceValue = CGColor.deltaCIEDE2000(lhs: lab, rhs: otherLab)
+            let differenceValue = CGColor.deltaCIEDE2000(lhs: lab(), rhs: otherLab())
             let roundedDifferenceValue = differenceValue.rounded(.toNearestOrAwayFromZero, precision: 1000)
             return ColorDifferenceResult(value: roundedDifferenceValue)
         case .CMC:
-            let differenceValue = CGColor.deltaCMC(lhs: lab, rhs: otherLab)
+            let differenceValue = CGColor.deltaCMC(lhs: lab(), rhs: otherLab())
             let roundedDifferenceValue = differenceValue.rounded(.toNearestOrAwayFromZero, precision: 1000)
             return ColorDifferenceResult(value: roundedDifferenceValue)
         }
