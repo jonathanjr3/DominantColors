@@ -69,7 +69,7 @@ extension DominantColors {
         sorting: Sort = .frequency
     ) throws -> [UIColor] {
         let cgImage = try cgImage(from: uiImage)
-        let averageColors = try areaAverageColors(image: cgImage, count: UInt8(count), sorting: sorting)
+        let averageColors = try areaAverageColors(image: cgImage, count: count, sorting: sorting)
             .map { UIColor(cgColor: $0) }
         return averageColors
     }

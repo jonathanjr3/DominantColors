@@ -22,23 +22,22 @@ extension DominantColors {
         count: Int = 8,
         sorting: Sort = .frequency
     ) throws -> [CGColor] {
-        let averageColors = try areaAverageColors(image: image, count: UInt8(count), sorting: sorting)
+        let averageColors = try areaAverageColors(image: image, count: count, sorting: sorting)
         return averageColors
     }
     
     static func areaAverageColors(
         image: CGImage,
-        count: UInt8,
+        count: Int,
         sorting: Sort = .frequency
     ) throws -> [CGColor] {
         let ciImage = CIImage(cgImage: image)
         guard
-            1...image.width ~= Int(count),
-            count != .zero
+            1...image.width ~= count
         else {
             throw ImageColorError.lowResolutionFailure
         }
-        let extentVectors = [Int] (0...(Int(count)-1)).map { part in
+        let extentVectors = [Int] (0..<count).map { part in
             let partWidth = ciImage.extent.size.width / CGFloat(count)
             let extentVector = CIVector(
                 x: partWidth * CGFloat(part),

@@ -17,7 +17,7 @@ extension DominantColors {
     ///  - image: Source image for extract colors.
     ///  - quality: The quality used to determine the dominant colors. A higher quality will yield more accurate results, but will be slower.
     ///  - algorithm: The different algorithms for comparing colors.
-    ///  - maxCount: Maximum number of colors for the image.
+    ///  - maxCount: Maximum number of colors for the image. No colors are returned if it isn't positive.
     ///  - options: Some of additional options for removing flowers.
     ///  - sorting: Type of sorting sequence colors.
     ///  - deltaColors: The score that needs to be met to consider two colors similar. The larger the value, the fewer shades will be obtained from the images
@@ -69,6 +69,8 @@ extension DominantColors {
         resultLog: Bool = false,
         timeLog: Bool = false
     ) throws -> [ColorFrequency] {
+        // Combining colors never leaves none of them, so it would go on forever.
+        guard maxCount > 0 else { return [] }
         let startTime = DispatchTime.now()
         var processTime = startTime
         // ------

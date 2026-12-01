@@ -6,7 +6,7 @@
 //
 
 import Testing
-import CoreGraphics
+@preconcurrency import CoreGraphics
 @testable import DominantColors
 
 struct PixelFormatTests {
