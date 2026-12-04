@@ -66,7 +66,7 @@ extension DominantColors {
         count: Int = 8,
         sorting: Sort = .frequency
     ) throws -> [Color.Resolved] {
-        let averageColors = try areaAverageColors(image: image, count: UInt8(count), sorting: sorting)
+        let averageColors = try areaAverageColors(image: image, count: count, sorting: sorting)
             .map { cgColor2Resolved(cgColor: $0)}
         return averageColors
     }
